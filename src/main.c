@@ -12,14 +12,13 @@ int main(void) {
         return 1;
     }
 
-    if (v.type == JSON_TYPE_STRING) {
-        char *out;
-        if (utf8_string_serialize(&v.as.string, &out)) {
-            json_value_free(&v);
-        } else {
-            printf("%s\n", out);
-            free(out);
-        }
+    char *out;
+    if (json_value_serialize(&v, &out, 1)) {
+        printf("Error: could not serialize json value.\n");
+        json_value_free(&v);
+    } else {
+        printf("%s\n", out);
+        free(out);
     }
 
     json_value_free(&v);

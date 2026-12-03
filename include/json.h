@@ -30,4 +30,6 @@ struct json_value {
 int json_value_parse(const char* buffer, size_t len, struct json_value *out);
 void json_value_free(struct json_value *v);
 
+int json_value_serialize(const struct json_value *v, char **out, int pretty);
+
 #endif // H_JSON

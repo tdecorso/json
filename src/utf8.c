@@ -1,8 +1,9 @@
 #include "utf8.h"
 #include "array.h"
 #include <stdlib.h>
+#include <stdio.h>
 
-static size_t utf8_len(utf8_char c) {
+size_t utf8_char_len(utf8_char c) {
     if (c <= 0x0007F)                  return 1;
     if (c >= 0x00080 && c <= 0x0007FF) return 2;
     if (c >= 0x00800 && c <= 0x00FFFF) return 3;
@@ -10,10 +11,8 @@ static size_t utf8_len(utf8_char c) {
     return SIZE_MAX;
 }
 
-#include <stdio.h>
-
 int utf8_encode(utf8_char c, char *out, size_t* at, size_t len) {
-    size_t cp_len = utf8_len(c);
+    size_t cp_len = utf8_char_len(c);
     if (cp_len == SIZE_MAX) return 1;
     if (!out || !at || len < cp_len || cp_len > len - *at) return 1;
     switch (cp_len) {
@@ -235,7 +234,7 @@ int utf8_string_init(utf8_string *s, const char* buffer, size_t len) {
     return 0;
 }
 
-int utf8_string_serialize(utf8_string *s, char **out) {
+int utf8_string_serialize(const utf8_string *s, char **out) {
     if (!s || !out) return 1;
     *out = NULL;
     if (s->count && !s->data) return 1;
@@ -244,7 +243,7 @@ int utf8_string_serialize(utf8_string *s, char **out) {
     for (size_t i = 0; i < s->count; i++) {
         utf8_char *c = array_at(s, i);
         if (!c) return 1;
-        size_t n = utf8_len(*c);
+        size_t n = utf8_char_len(*c);
         if (n == SIZE_MAX) return 1;
         if (total > SIZE_MAX - n) return 1;
         total += n;

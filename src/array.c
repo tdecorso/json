@@ -67,7 +67,7 @@ int array_push(struct array *a, void *item) {
     return 0;
 }
 
-void *array_at(struct array *a, size_t i) {
+void *array_at(const struct array *a, size_t i) {
     if (!a || i >= a->count) return NULL;
     u8 *base = a->data;
     return base + i * a->elemsz;

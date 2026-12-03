@@ -53,6 +53,6 @@ int array_insert(struct array *a, void *item, size_t i);
 /*
  *  Returns pointer to the element at index 'i'. Null on failures.
  */
-void *array_at(struct array *a, size_t i);
+void *array_at(const struct array *a, size_t i);
 
 #endif // H_ARRAY

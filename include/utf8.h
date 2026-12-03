@@ -52,6 +52,11 @@ void utf8_string_free(utf8_string *s);
  *  Encode the given utf-8 string in a heap-allocated char buffer.
  *  Returns 0 on success, 1 otherwise.
  */
-int utf8_string_serialize(utf8_string *s, char **out);
+int utf8_string_serialize(const utf8_string *s, char **out);
 
+/*
+ *  Returns the number of bytes of given UTF-8 character.
+ *  Returns SIZE_MAX for invalid characters.
+ */
+size_t utf8_char_len(utf8_char c);
 #endif // H_UTF8
