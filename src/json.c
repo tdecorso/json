@@ -110,10 +110,13 @@ static int is_simple_escape(utf8_char c, utf8_char *out) {
 static int parser_string(struct parser *p, struct json_value *out) {
     advance(p);
     json_string s;
-    json_string_init(&s);
+    if (json_string_init(&s)) return 1;
     while (1) {
         utf8_char c;
-        if (parser_advance_cp(p, &c)) return 1;
+        if (parser_advance_cp(p, &c)) {
+            utf8_string_free(&s);
+            return 1;
+        }
         if (c == '"') break;
         if (is_unescaped(c)) {
             if (array_push(&s, &c)) {
@@ -143,7 +146,10 @@ static int parser_string(struct parser *p, struct json_value *out) {
                 utf8_char cp;
                 if (hi < 0xD800 || hi > 0xDFFF) {
                     cp = (utf8_char) hi;
-                    array_push(&s, &cp);
+                    if (array_push(&s, &cp)) {
+                        utf8_string_free(&s);
+                        return 1;
+                    }
                     continue;
                 }
                 if (hi < 0xD800 || hi > 0xDBFF) {
@@ -172,7 +178,10 @@ static int parser_string(struct parser *p, struct json_value *out) {
                     return 1;
                 }
                 cp = 0x10000 + (((utf8_char)(hi - 0xD800)) << 10) + (utf8_char)(lo - 0xDC00);
-                array_push(&s, &cp);
+                if (array_push(&s, &cp)) {
+                    utf8_string_free(&s);
+                    return 1;
+                }
                 continue;
             }
         }
@@ -257,51 +266,126 @@ static int parser_literal(struct parser *p, const char *literal, size_t len, str
     return 0;
 }
 
-static int parser_parse(struct parser *p, struct json_value *out);
+static int parser_value(struct parser *p, struct json_value *out);
 
 static int parser_array(struct parser *p, struct json_value *out) {
     if (p->depth >= JSON_MAX_DEPTH) return 1;
     if (array_init(&out->as.array, sizeof(struct json_value), 4)) return 1;
+    p->depth++;
     advance(p);
     skip_ws(p);
     char c = peek(p);
     if (c == ']') {
         advance(p);
+        p->depth--;
         out->type = JSON_TYPE_ARRAY;
         return 0;
     }
-    struct json_value v;
-    if (parser_parse(p, &v)) {
-        array_free(&out->as.array);
-        return 1;
-    }
-    if (array_push(&out->as.array, &v)) {
-        json_value_free(&v);
-        array_free(&out->as.array);
-        return 1;
-    }
-    p->depth++;
+
     while (1) {
+        struct json_value v;
+        if (parser_value(p, &v)) goto fail;
+        if (array_push(&out->as.array, &v)) {
+            json_value_free(&v);
+            goto fail;
+        }
         skip_ws(p);
-        char c = peek(p);
+        c = peek(p);
         if (c == ']') {
-            p->depth--;
             advance(p);
+            p->depth--;
             out->type = JSON_TYPE_ARRAY;
             return 0;
         }
-        if (c != ',') break;
+        if (c != ',') goto fail;
         advance(p);
         skip_ws(p);
-        if (parser_parse(p, &v)) break;
-        if (array_push(&out->as.array, &v)) break;
     }
-    json_value_free(&v);
+
+fail:
+    for (u32 i = 0; i < out->as.array.count; i++) {
+        json_value_free(array_at(&out->as.array, i));
+    }
     array_free(&out->as.array);
+    p->depth--;
     return 1;
 }
 
-static int parser_parse(struct parser *p, struct json_value *out) {
+static int parser_member(struct parser *p, struct json_member *out) {
+    struct json_member m = {0};
+    struct json_value v;
+    skip_ws(p);
+    if (parser_value(p, &v)) return 1;
+    if (v.type != JSON_TYPE_STRING) {
+        json_value_free(&v);
+        return 1;
+    }
+    m.key = v.as.string;
+    skip_ws(p);
+    if (peek(p) != ':') {
+        array_free(&m.key);
+        return 1;
+    }
+    advance(p);
+    skip_ws(p);
+    if (parser_value(p, &v)) {
+        array_free(&m.key);
+        return 1;
+    }
+    m.value = v;
+    *out = m;
+    return 0;
+}
+
+static void member_free(struct json_member *m) {
+    utf8_string_free(&m->key);
+    json_value_free(&m->value);
+}
+
+static int parser_object(struct parser *p, struct json_value *out) {
+    if (p->depth >= JSON_MAX_DEPTH) return 1;
+    if (array_init(&out->as.object, sizeof(struct json_member), 4)) return 1;
+    p->depth++;
+    advance(p);
+    skip_ws(p);
+    char c = peek(p);
+    if (c == '}') {
+        advance(p);
+        p->depth--;
+        out->type = JSON_TYPE_OBJECT;
+        return 0;
+    }
+
+    while (1) {
+        struct json_member m;
+        if (parser_member(p, &m)) goto fail;
+        if (array_push(&out->as.object, &m)) {
+            member_free(&m);
+            goto fail;
+        }
+        skip_ws(p);
+        c = peek(p);
+        if (c == '}') {
+            advance(p);
+            p->depth--;
+            out->type = JSON_TYPE_OBJECT;
+            return 0;
+        }
+        if (c != ',') goto fail;
+        advance(p);
+        skip_ws(p);
+    }
+
+fail:
+    for (u32 i = 0; i < out->as.object.count; i++) {
+        member_free(array_at(&out->as.object, i));
+    }
+    array_free(&out->as.object);
+    p->depth--;
+    return 1;
+}
+
+static int parser_value(struct parser *p, struct json_value *out) {
     char c = peek(p);
     switch (c) {
     case '"': return parser_string(p, out);
@@ -311,6 +395,7 @@ static int parser_parse(struct parser *p, struct json_value *out) {
     case 't': return parser_literal(p, "true",  4, out);
     case 'f': return parser_literal(p, "false", 5, out);
     case '[': return parser_array(p, out);
+    case '{': return parser_object(p, out);
     default: break;
     }
     if (is_digit1_9(c)) return parser_number(p, out);
@@ -321,9 +406,12 @@ int json_value_parse(const char* buffer, size_t len, struct json_value *out) {
     if ((len && !buffer) || !out) return 1;
     struct parser p = {.start = buffer, .cur = buffer, .end = buffer + len, .line = 1, .col = 0};
     skip_ws(&p);
-    if (parser_parse(&p, out)) return 1;
+    if (parser_value(&p, out)) return 1;
     skip_ws(&p);
-    if (!at_end(&p)) return 1;
+    if (!at_end(&p)) {
+        json_value_free(out);
+        return 1;
+    }
     return 0;
 }
 
@@ -339,6 +427,13 @@ void json_value_free(struct json_value *v) {
             json_value_free(array_at(&v->as.array, i));
         }
         array_free(&v->as.array);
+        break;
+    }
+    case JSON_TYPE_OBJECT: {
+        for (u32 i = 0; i < v->as.object.count; i++) {
+            member_free(array_at(&v->as.object, i));
+        }
+        array_free(&v->as.object);
         break;
     }
     default: break;
@@ -449,6 +544,33 @@ static int write_string(struct array *w, const json_string *s) {
     return write_char(w, '"');
 }
 
+static int write_object(struct array *w, const json_object *o, int pretty, size_t indent) {
+    if (write_char(w, '{')) return 1;
+
+    for (u32 i = 0; i < o->count; i++) {
+        if (i > 0 && write_char(w, ',')) return 1;
+        if (pretty) {
+            if (write_char(w, '\n')) return 1;
+            for (size_t j = 0; j < (indent + 1) * 2; j++) {
+                if (write_char(w, ' ')) return 1;
+            }
+        }
+        const struct json_member *child = array_at(o, i);
+        if (write_string(w, &child->key)) return 1;
+        if (write_str(w, pretty ? ": " : ":")) return 1;
+        if (write_value(w, &child->value, pretty, indent + 1)) return 1;
+    }
+
+    if (pretty && o->count > 0) {
+        if (write_char(w, '\n')) return 1;
+        for (size_t j = 0; j < indent * 2; j++) {
+            if (write_char(w, ' ')) return 1;
+        }
+    }
+
+    return write_char(w, '}');
+}
+
 static int write_value(struct array *w, const struct json_value *v, int pretty, size_t indent) {
     switch (v->type) {
     case JSON_TYPE_NULL: return write_str(w, "null");
@@ -461,6 +583,7 @@ static int write_value(struct array *w, const struct json_value *v, int pretty, 
     }
     case JSON_TYPE_STRING: return write_string(w, &v->as.string);
     case JSON_TYPE_ARRAY: return write_array(w, &v->as.array, pretty, indent);
+    case JSON_TYPE_OBJECT: return write_object(w, &v->as.object, pretty, indent);
     default: return 1;
     }
 }
