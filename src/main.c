@@ -5,7 +5,7 @@
 #include <stdlib.h>
 
 int main(void) {
-    const char *buffer = "true";
+    const char *buffer = "[\"hello\", 1, 2, true, null]";
     struct json_value v;
     if (json_value_parse(buffer, strlen(buffer), &v)) {
         printf("Error: could not parse json value.\n");
@@ -15,7 +15,6 @@ int main(void) {
     char *out;
     if (json_value_serialize(&v, &out, 1)) {
         printf("Error: could not serialize json value.\n");
-        json_value_free(&v);
     } else {
         printf("%s\n", out);
         free(out);

@@ -3,6 +3,10 @@
 
 #include "utf8.h"
 
+#ifndef JSON_MAX_DEPTH
+#define JSON_MAX_DEPTH 2000
+#endif
+
 enum json_type {
     JSON_TYPE_NULL,
     JSON_TYPE_BOOL,

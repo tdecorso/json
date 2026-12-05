@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 typedef uint16_t u16;
+typedef uint32_t u32;
 
 struct json_member {
     json_string key;
@@ -20,6 +21,7 @@ struct parser {
     const char* end;
     size_t line;
     size_t col;
+    size_t depth;
 };
 
 static int at_end(struct parser *p) {
@@ -255,6 +257,50 @@ static int parser_literal(struct parser *p, const char *literal, size_t len, str
     return 0;
 }
 
+static int parser_parse(struct parser *p, struct json_value *out);
+
+static int parser_array(struct parser *p, struct json_value *out) {
+    if (p->depth >= JSON_MAX_DEPTH) return 1;
+    if (array_init(&out->as.array, sizeof(struct json_value), 4)) return 1;
+    advance(p);
+    skip_ws(p);
+    char c = peek(p);
+    if (c == ']') {
+        advance(p);
+        out->type = JSON_TYPE_ARRAY;
+        return 0;
+    }
+    struct json_value v;
+    if (parser_parse(p, &v)) {
+        array_free(&out->as.array);
+        return 1;
+    }
+    if (array_push(&out->as.array, &v)) {
+        json_value_free(&v);
+        array_free(&out->as.array);
+        return 1;
+    }
+    p->depth++;
+    while (1) {
+        skip_ws(p);
+        char c = peek(p);
+        if (c == ']') {
+            p->depth--;
+            advance(p);
+            out->type = JSON_TYPE_ARRAY;
+            return 0;
+        }
+        if (c != ',') break;
+        advance(p);
+        skip_ws(p);
+        if (parser_parse(p, &v)) break;
+        if (array_push(&out->as.array, &v)) break;
+    }
+    json_value_free(&v);
+    array_free(&out->as.array);
+    return 1;
+}
+
 static int parser_parse(struct parser *p, struct json_value *out) {
     char c = peek(p);
     switch (c) {
@@ -264,6 +310,7 @@ static int parser_parse(struct parser *p, struct json_value *out) {
     case 'n': return parser_literal(p, "null",  4, out);
     case 't': return parser_literal(p, "true",  4, out);
     case 'f': return parser_literal(p, "false", 5, out);
+    case '[': return parser_array(p, out);
     default: break;
     }
     if (is_digit1_9(c)) return parser_number(p, out);
@@ -282,8 +329,19 @@ int json_value_parse(const char* buffer, size_t len, struct json_value *out) {
 
 void json_value_free(struct json_value *v) {
     if (!v) return;
-    if (v->type == JSON_TYPE_STRING) {
+    switch (v->type) {
+    case JSON_TYPE_STRING: {
         utf8_string_free(&v->as.string);
+        break;
+    }
+    case JSON_TYPE_ARRAY: {
+        for (u32 i = 0; i < v->as.array.count; i++) {
+            json_value_free(array_at(&v->as.array, i));
+        }
+        array_free(&v->as.array);
+        break;
+    }
+    default: break;
     }
 }
 
@@ -325,58 +383,104 @@ static int write_cp(char *buf, size_t cap, size_t *at, utf8_char c) {
     case 0x0D:  buf[(*at)++] = '\\'; buf[(*at)++] = 'r';  return 0;
     default:
         if (c < 0x20) {
-            *at = escape_u(buf + *at, c);
+            *at += escape_u(buf + *at, c);
             return 0;
         }
         return utf8_encode(c, buf, at, cap);
     }
 }
 
-int json_value_serialize(const struct json_value *v, char **out, int pretty) {
-    if (!v || !out) return 1;
-    switch (v->type) {
-    case JSON_TYPE_BOOL: {
-        const char* lit = v->as.boolean ? "true" : "false";
-        size_t len = strlen(lit);
-        *out = malloc(len + 1);
-        if (!(*out)) return 1;
-        memcpy(*out, lit, len);
-        return 0;
-    }
-    case JSON_TYPE_STRING: {
-        size_t total = 2;
-        for (size_t i = 0; i < v->as.string.count; i++) {
-            utf8_char *cp = array_at(&v->as.string, i);
-            size_t n = escaped_len(*cp);
-            if (n == SIZE_MAX || total > SIZE_MAX - n) return 1;
-            total += n;
-        }
-        char *buf = malloc(total + 1);
-        if (!buf) return 1;
+static int write_value(struct array *w, const struct json_value *v, int pretty, size_t indent);
 
-        size_t at = 0;
-        buf[at++] = '"';
-        for (size_t i = 0; i < v->as.string.count; i++) {
-            utf8_char *cp = array_at(&v->as.string, i);
-            if (write_cp(buf, total - 1, &at, *cp)) {
-                free(buf);
-                return 1;
+static int write_char(struct array *w, char c) {
+    return array_push(w, &c);
+}
+
+static int write_mem(struct array *w, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (array_push(w, &c)) return 1;
+    }
+    return 0;
+}
+
+static int write_str(struct array *w, const char *s) {
+    return write_mem(w, s, strlen(s));
+}
+
+static int write_array(struct array *w, const json_array *a, int pretty, size_t indent) {
+    if (write_char(w, '[')) return 1;
+
+    for (u32 i = 0; i < a->count; i++) {
+        if (i > 0 && write_char(w, ',')) return 1;
+        if (pretty) {
+            if (write_char(w, '\n')) return 1;
+            for (size_t j = 0; j < (indent + 1) * 2; j++) {
+                if (write_char(w, ' ')) return 1;
             }
         }
-        buf[at++] = '"';
-        buf[at] = '\0';
-        *out = buf;
-        return 0;
+        const struct json_value *child = array_at(a, i);
+        if (write_value(w, child, pretty, indent + 1)) return 1;
     }
+
+    if (pretty && a->count > 0) {
+        if (write_char(w, '\n')) return 1;
+        for (size_t j = 0; j < indent * 2; j++) {
+            if (write_char(w, ' ')) return 1;
+        }
+    }
+
+    return write_char(w, ']');
+}
+
+static int write_string(struct array *w, const json_string *s) {
+    if (write_char(w, '"')) return 1;
+
+    for (u32 i = 0; i < s->count; i++) {
+        const utf8_char *cp = array_at(s, i);
+        char tmp[6];
+        size_t at = 0;
+
+        if (escaped_len(*cp) == SIZE_MAX) return 1;
+        if (write_cp(tmp, sizeof(tmp), &at, *cp)) return 1;
+        if (write_mem(w, tmp, at)) return 1;
+    }
+
+    return write_char(w, '"');
+}
+
+static int write_value(struct array *w, const struct json_value *v, int pretty, size_t indent) {
+    switch (v->type) {
+    case JSON_TYPE_NULL: return write_str(w, "null");
+    case JSON_TYPE_BOOL: return write_str(w, v->as.boolean ? "true" : "false");
     case JSON_TYPE_NUMBER: {
         char buf[64];
         int n = snprintf(buf, sizeof(buf), "%.17g", v->as.number);
         if (n < 0 || (size_t) n >= sizeof(buf)) return 1;
-        *out = malloc((size_t) n + 1);
-        memcpy(*out, buf, (size_t) n + 1);
-        return 0;
+        return write_mem(w, buf, (size_t) n);
     }
-    default: break;
+    case JSON_TYPE_STRING: return write_string(w, &v->as.string);
+    case JSON_TYPE_ARRAY: return write_array(w, &v->as.array, pretty, indent);
+    default: return 1;
     }
-    return 1;
+}
+
+int json_value_serialize(const struct json_value *v, char **out, int pretty) {
+    if (!v || !out) return 1;
+    *out = NULL;
+    struct array w;
+    if (array_init(&w, sizeof(char), 64)) return 1;
+    if (write_value(&w, v, pretty, 0)) {
+        array_free(&w);
+        return 1;
+    }
+    if (write_char(&w, '\0')) {
+        array_free(&w);
+        return 1;
+    }
+
+    *out = w.data;
+    w.data = NULL;
+    array_free(&w);
+    return 0;
 }
