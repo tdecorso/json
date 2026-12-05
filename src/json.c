@@ -240,12 +240,30 @@ static int parser_number(struct parser *p, struct json_value *out) {
     return 0;
 }
 
+static int parser_literal(struct parser *p, const char *literal, size_t len, struct json_value *out) {
+    for (size_t i = 0; i < len; i++) {
+        char c = peek(p);
+        if (c != literal[i]) return 1;
+        advance(p);
+    }
+    if (literal[0] == 'n') {
+        out->type = JSON_TYPE_NULL;
+        return 0;
+    }
+    out->type = JSON_TYPE_BOOL;
+    out->as.boolean = literal[0] == 't';
+    return 0;
+}
+
 static int parser_parse(struct parser *p, struct json_value *out) {
     char c = peek(p);
     switch (c) {
     case '"': return parser_string(p, out);
     case '-':
     case '0': return parser_number(p, out);
+    case 'n': return parser_literal(p, "null",  4, out);
+    case 't': return parser_literal(p, "true",  4, out);
+    case 'f': return parser_literal(p, "false", 5, out);
     default: break;
     }
     if (is_digit1_9(c)) return parser_number(p, out);
@@ -317,6 +335,14 @@ static int write_cp(char *buf, size_t cap, size_t *at, utf8_char c) {
 int json_value_serialize(const struct json_value *v, char **out, int pretty) {
     if (!v || !out) return 1;
     switch (v->type) {
+    case JSON_TYPE_BOOL: {
+        const char* lit = v->as.boolean ? "true" : "false";
+        size_t len = strlen(lit);
+        *out = malloc(len + 1);
+        if (!(*out)) return 1;
+        memcpy(*out, lit, len);
+        return 0;
+    }
     case JSON_TYPE_STRING: {
         size_t total = 2;
         for (size_t i = 0; i < v->as.string.count; i++) {

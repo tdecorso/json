@@ -5,7 +5,7 @@
 #include <stdlib.h>
 
 int main(void) {
-    const char *buffer = "\"\\uD834\\uDD1E\"";
+    const char *buffer = "true";
     struct json_value v;
     if (json_value_parse(buffer, strlen(buffer), &v)) {
         printf("Error: could not parse json value.\n");
